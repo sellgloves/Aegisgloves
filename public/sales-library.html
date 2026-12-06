@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>外贸业务员 · 开发信与沟通词库</title>
+  <style>
+    :root{color-scheme:dark;font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif;background:#101e2a;color:#e5edf5}
+    body{margin:0 auto;max-width:1120px;padding:24px} a{color:#75e0cd} h1{margin:8px 0}
+    p{margin:.5em 0} fieldset{border:1px solid #395568;padding:16px;margin-top:16px;border-radius:8px}
+    label{display:inline-grid;gap:4px;margin:0 10px 8px 0} input,button,select{font:inherit;padding:6px 9px;border:1px solid #567589;border-radius:6px}
+    button{cursor:pointer} button:disabled{cursor:default} .panels{display:grid;grid-template-columns: minmax(275px,1fr) minmax(0,2fr);gap:18px}
+    section,article{background:#162a39;border:1px solid #395568;border-radius:8px;padding:14px;margin-top:14px}
+    #matches{display:grid;gap:6px} #matches button{text-align:left} button[aria-current=true]{background:#1e645e}
+    pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;font:inherit;background:#0e1d28;padding:14px;border-radius:6px}
+    #status{min-height:1.6em;color:#8be7d4} .version{border-left:3px solid #71cabb;padding:8px 12px;margin-top:14px}
+    @media(max-width:740px){.panels{grid-template-columns:1fr} body{padding:12px}}
+  </style>
+  <script type="module" src="/sales-library.js"></script>
+</head>
+<body>
+  <nav><a href="/">返回虚拟办公室</a></nav>
+  <h1>开发信与沟通词库</h1>
+  <p>运动手套 OEM / ODM。先核实占位字段和联系许可，再将适合的版本交授权人员使用。</p>
+  <div class="panels">
+    <section aria-label="搜索词库">
+      <label>词库<select id="mode"><option value="email">开发信模板</option><option value="talk">沟通话术</option></select></label>
+      <label>搜索<input id="search" type="search" placeholder="编号、产品或场景"></label>
+      <label id="topic-label">场景<select id="topic"></select></label>
+      <label id="buyer-label">客户类型<select id="buyer"></select></label>
+      <label id="angle-label">切入点<select id="angle"></select></label>
+      <p id="result-count"></p>
+      <div id="matches"></div>
+      <p><button id="prev">上一页</button> <button id="next">下一页</button></p>
+    </section>
+    <section aria-label="内容与优化">
+      <h2 id="message-title"></h2>
+      <pre id="message" lang="en"></pre>
+      <button id="copy">复制当前版本</button>
+      <p id="status" role="status"></p>
+      <form id="feedback">
+        <fieldset>
+          <legend>登记已观察完的真实沟通批次</legend>
+          <p>只填内部批次号和汇总数量。每个版本累计 10 次真实使用后，已配置的 Grok 自动评估并生成候选稿。</p>
+          <label>使用版本<select name="version" required></select></label>
+          <label>内部批次号<input name="batch" required maxlength="70"></label>
+          <label>实际使用<input name="used" type="number" min="1" required></label>
+          <label>有效回复<input name="replies" type="number" min="0" required></label>
+          <label>合格询盘<input name="qualified" type="number" min="0" required></label>
+          <button>登记结果</button>
+        </fieldset>
+      </form>
+      <div id="versions"></div>
+    </section>
+  </div>
+</body>
+</html>

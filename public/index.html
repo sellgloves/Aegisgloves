@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#081524">
+<title>TRADE HQ · 虚拟总部</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/office.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar" aria-label="主导航">
+    <a href="/" class="brand"><span class="brand-mark" data-icon="logo"></span><span><strong>TRADE HQ</strong><small>AI 外贸操作系统</small></span></a>
+    <div class="nav-caption">工作空间</div>
+    <nav id="navigation"></nav>
+    <div class="side-bottom">
+      <div class="environment"><span></span><div><strong>本地演示</strong><small>示例业务与模拟回执</small></div></div>
+      <div class="account"><span class="avatar owner">J</span><div><strong>Jack</strong><small>首席执行官</small></div><span class="account-label">CEO</span></div>
+    </div>
+  </aside>
+  <main>
+    <header class="top"><div class="crumb"><span>工作空间</span><b>/</b><strong id="crumb">虚拟办公室</strong></div><div class="top-actions"><select id="language" aria-label="Language" title="Language"></select><span class="connection" id="connection">连接中</span><button id="global" class="square" aria-label="全局暂停" title="全局暂停"></button></div></header>
+    <div class="content" id="content"><p>正在连接本地总部…</p></div>
+  </main>
+</div>
+<dialog id="modal"><div id="modal-content"></div></dialog>
+<div class="notice" id="notice" role="status" hidden></div>
+</body>
+</html>
