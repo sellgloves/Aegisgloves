@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { handoffRequirements, workflowFor, workflowRevision } from './public/workflows.js';
+import { handoffRequirements, workflowFor, workflowRevision, shouldHandoff, missingInput, isCompanyUrl, hasListedContact } from './public/workflows.js';
 import { adjacentMonth, assessmentFor, assessmentMonth, assessmentResult, hrDayStart, isValidActual } from './public/assessment.js';
 import { languages } from './public/locale.js';
 import { draftWithGrok, draftWithGrokBuild } from './grok-review.mjs';
@@ -16,6 +16,7 @@ import { analyticsConfigured, analyticsPeriods, fetchSiteAnalytics, googleAnalyt
 import { bingConfigured, bingSearchRows, summarizeBing } from './bing-analytics.mjs';
 import { grokPlans, leadChannels } from './public/workflows.js';
 import { aggregateGrokWork } from './grok-assignments.mjs';
+import { canExecuteRole, executeRole } from './role-executors.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const publicDemo = process.argv.includes('--public-demo');
@@ -257,7 +258,85 @@ const transitions = {
   approve:[['waiting_approval'],'queued','审批通过，等待开始'], reject:[['waiting_approval'],'cancelled','审批驳回'],
   complete:[['running'],'succeeded','演示结果已登记'], retry:[['failed'],'queued','等待重新核验'],
 };
+
+/** Map onSuccess.map fields from a source object onto a new input payload. */
+function mapHandoffPayload(map, source = {}) {
+  const payload = {};
+  if (!map) return payload;
+  for (const [to, from] of Object.entries(map)) {
+    if (source[from] !== undefined) payload[to] = source[from];
+  }
+  return payload;
+}
+
+/**
+ * After a task succeeds, optionally create downstream work from workflow.onSuccess.
+ * Does nothing if already handed off, handoff is ceo, or shouldHandoff fails.
+ * Manual handoff action remains available as a fallback.
+ */
+function tryAutoHandoff(s, org, source) {
+  if (source.status !== 'succeeded' || source.handoffTask || source.id.startsWith('demo-')) return;
+  const plan = source.workflow?.onSuccess;
+  if (!plan || plan.notify) {
+    if (plan?.notify && plan.notify !== 'ceo') {
+      audit(s, org.id, source.title + ' · 已通知 ' + plan.notify, source.agent, source.id);
+    }
+    return;
+  }
+  if (plan.afterApproval && source.decision?.result !== 'approve') return;
+  const output = source.output && typeof source.output === 'object' ? source.output : {};
+  if (!shouldHandoff(source.agent, output, plan)) return;
+
+  const targetRole = plan.create || source.workflow.handoff;
+  if (!targetRole || targetRole === 'ceo') return;
+
+  const agent = s.agents.find(a => a.org === org.id && a.id === targetRole);
+  if (!agent) {
+    audit(s, org.id, source.title + ' · 自动交接失败：未找到岗位 ' + targetRole, source.agent, source.id);
+    return;
+  }
+
+  let items;
+  if (plan.perItem) {
+    const candidates = Array.isArray(output.candidates) ? output.candidates : [];
+    const seen = new Set();
+    items = candidates.filter(item => {
+      if (!item || typeof item.name !== 'string' || !item.name.trim() ||
+        !isCompanyUrl(item.url) || typeof item.evidence !== 'string' || !item.evidence.trim()) return false;
+      const domain = new URL(item.url).hostname.replace(/^www\./,'');
+      if (seen.has(domain)) return false;
+      seen.add(domain);
+      return true;
+    });
+    if (!items.length) return;
+  } else {
+    items = [output];
+  }
+
+  let firstId = null;
+  for (const item of items) {
+    const merged = { ...output, ...item };
+    const payload = mapHandoffPayload(plan.map, merged);
+    // Keep identity fields available even if map omitted them
+    if (merged.companyName && payload.companyName === undefined) payload.companyName = merged.companyName;
+    if (merged.companyUrl && payload.companyUrl === undefined) payload.companyUrl = merged.companyUrl;
+
+    const titleBase = item.name || item.companyName || source.title;
+    const title = plan.perItem ? `${agent.role} · ${titleBase}` : `${agent.role} · ${source.title}`;
+    const task = newTask(s, org, agent, title, source.kind);
+    task.sourceTask = source.id;
+    task.input = payload;
+    if (source.brief) task.brief = source.brief;
+    s.tasks.unshift(task);
+    if (!firstId) firstId = task.id;
+  }
+  source.handoffTask = firstId;
+  source.autoHandoffAt = now();
+  audit(s, org.id, '自动交接 · ' + source.title + ' → ' + agent.role + (items.length > 1 ? ` ×${items.length}` : ''), agent.id, firstId);
+}
+
 function apply(s,body) {
+
   const org = find(s.orgs,body.org ?? 'hq');
   switch(body.action) {
     case 'phase-card-update': {
@@ -511,6 +590,7 @@ function apply(s,body) {
         if(source.brief) task.brief=source.brief;
       }
       task.sourceTask=source.id;
+      if(source.input || source.output) task.input={...source.input,...mapHandoffPayload(source.workflow.onSuccess?.map,source.output)};
       source.handoffTask=task.id;
       if (source.workflow.requirement) source.handoffConfirmedAt=now();
       s.tasks.unshift(task);
@@ -575,9 +655,65 @@ function apply(s,body) {
         task.evidence=evidence;
         task.completedAt=now();
       }
+      if(body.op==='complete' && body.output && typeof body.output==='object'){
+        task.output=body.output;
+      }
       if(body.op==='approve' || body.op==='reject') task.decision={by:'Jack',at:now(),result:body.op};
       find(s.agents,task.agent).heartbeat=now();
       audit(s,org.id,task.title+' · '+task.phase,task.agent,task.id);
+      if(body.op==='complete') tryAutoHandoff(s,org,task);
+      return;
+    }
+    case 'execute': {
+      orgReady(s,org);
+      const task=find(s.tasks,body.id);
+      if(task.org!==org.id) fail('任务不属于当前办公室',403);
+      if(task.status!=='running') fail('仅进行中的任务可执行',409);
+      if(!canExecuteRole(task.agent)) fail('该岗位尚未接入最小执行器（当前支持 research/contacts/sales/follow）',400);
+      if(task.agent==='sales' && task.decision?.result!=='approve') fail('请先完成业务员任务审批',409);
+      const input={...task.input};
+      for(const key of ['companyName','companyUrl','evidence','intentLevel','intentEvidence','crmNote']){
+        if(body.input?.[key]!==undefined && body.input[key]!==''){
+          input[key]=required(body.input[key],key,500);
+        }
+      }
+      if(Array.isArray(body.input?.contactList)){
+        if(body.input.contactList.length>20 || !body.input.contactList.every(hasListedContact))
+          fail('请为联系人提供名称、岗位、公开渠道及来源网址');
+        input.contactList=body.input.contactList.map(({name,title,channel,value,source})=>({
+          name:required(name,'联系人',180),title:required(title,'岗位',180),channel:required(channel,'渠道',50),
+          value:required(value,'公开渠道地址',500),source:required(source,'来源网址',500),verified:false,
+        }));
+      }
+      if(input.companyUrl && !isCompanyUrl(input.companyUrl)) fail('请填写有效的企业官网地址');
+      const missing=missingInput(task.agent,input);
+      if(missing.length) fail('请补充任务输入：'+missing.join('、'));
+      task.input=input;
+      const result=executeRole(task.agent,task,{});
+      if(!result) fail('执行器无结果',500);
+      // Fill step results so complete is not blocked by empty checklist
+      if(task.workflow){
+        const lines=result.stepLines||[];
+        task.workflow.results=task.workflow.steps.map((step,i)=>task.workflow.results[i] ?? ({
+          evidence:lines[i]||result.evidence||step,
+          at:now(),
+        }));
+        task.phase='待登记最终成果';
+      }
+      task.output=result.output;
+      task.executeAt=now();
+      task.phase=task.phase||'执行完成，待确认结果';
+      find(s.agents,task.agent).heartbeat=now();
+      audit(s,org.id,task.title+' · 最小执行器已产出结构化结果',task.agent,task.id);
+      // Optional one-shot finish: body.finish===true → complete + auto handoff
+      if(body.finish===true){
+        task.status='succeeded';
+        task.evidence=result.evidence;
+        task.completedAt=now();
+        task.phase='演示结果已登记';
+        audit(s,org.id,task.title+' · '+task.phase,task.agent,task.id);
+        tryAutoHandoff(s,org,task);
+      }
       return;
     }
     case 'post': {
@@ -619,7 +755,12 @@ function newTask(state,org,agent,title,kind,requestedApproval=false){
   if(template){
     const recipient=state.agents.find(candidate=>candidate.org===org.id && candidate.id===template.handoff);
     task.workflow={revision:workflowRevision,steps:[...template.steps],results:[],handoff:recipient?.id ?? 'ceo',
-      requirement:recipient?handoffRequirements[agent.id]:undefined};
+      requirement:recipient?handoffRequirements[agent.id]:undefined,
+      // Snapshot cycle contract so later engine changes do not rewrite in-flight tasks
+      onSuccess:template.onSuccess || null,
+      inputSchema:template.input || [],
+      outputSchema:template.output || [],
+    };
   }
   return task;
 }

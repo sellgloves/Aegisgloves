@@ -729,6 +729,36 @@ function agentDetail(id){
     (events.length?'<ul>'+events.map(e=>'<li>'+original(eventText(e))+' · '+localTime(e.at)+'</li>').join('')+'</ul>':'<p class="muted">暂无日志</p>')+
     '<div>'+add('task','指派任务','data-id="'+a.id+'"')+'</div>',null,true);
 }
+function roleExecutionForm(id,finish){
+  const task=state.tasks.find(item=>item.id===id);
+  if(!task) return;
+  const saved=task.input ?? {};
+  const company=['research','contacts'].includes(task.agent);
+  const contact=task.agent==='contacts' || task.agent==='sales' && !saved.contactList?.length;
+  const first=saved.contactList?.[0] ?? {};
+  const fields=(company || !saved.companyName?field('companyName','企业名称','text',saved.companyName ?? '',true):'')+
+    (company?field('companyUrl','企业官网','url',saved.companyUrl ?? '',true):'')+
+    (contact?[
+      ['contactName','商务联系人或部门',first.name],
+      ['contactTitle','商务岗位',first.title],
+      ['contactChannel','公开渠道',first.channel],
+      ['contactValue','公开渠道地址',first.value],
+      ['contactSource','来源网址',first.source],
+    ].map(([key,name,value])=>field(key,name,'text',value ?? '',false)).join(''):'')+
+    (task.agent==='sales'?choose('intentLevel','已观察到的客户意向',[['unknown','未知'],['low','低'],['medium','中'],['high','高']])+
+      field('intentEvidence','客户意向依据（没有依据则记为未知）','text',saved.intentEvidence ?? '',false):'')+
+    (task.agent==='follow'&&!saved.crmNote?field('crmNote','跟进记录','text','',true):'');
+  const run=input=>act('execute',{id,finish,input});
+  if(!fields) return run({}).then(()=>taskDetail(id));
+  modal(finish?'执行并完成':'最小执行',fields,values=>{
+    const {contactName,contactTitle,contactChannel,contactValue,contactSource,...input}=values;
+    if([contactName,contactTitle,contactChannel,contactValue,contactSource].some(Boolean))
+      input.contactList=[{name:contactName,title:contactTitle,channel:contactChannel,value:contactValue,source:contactSource}];
+    return run(input);
+  },false,()=>taskDetail(id),'执行');
+  const intent=$('#modal').querySelector('[name="intentLevel"]');
+  if(intent) intent.value=saved.intentLevel || 'unknown';
+}
 function taskDetail(id){
   const t=state.tasks.find(item=>item.id===id);
   if(!t) return;
@@ -737,13 +767,17 @@ function taskDetail(id){
   const next=workflow?.results.length;
   const pendingStep=t.status==='running' && workflow && next<workflow.steps.length;
   const actions=(taskOps[t.status]??[]).filter(([op])=>op!=='complete'||!pendingStep);
+  const waveExecute=!state.publicDemo && ['research','contacts','sales','follow'].includes(t.agent) && t.status==='running';
   modal(taskTitle(t),'<p class="muted">'+stateNames[t.status]+' · '+text(t.phase)+'</p>'+
     '<div class="summary"><div><small>执行员工</small>'+original(agentLabel(state.agents.find(a=>a.id===t.agent)))+'</div><div><small>演示任务费用</small>'+yuan(t.cost)+'</div></div>'+
     (t.decision?'<p>审批记录 · '+original(t.decision.by)+' · '+localTime(t.decision.at)+'</p>':'')+
     (t.evidence?'<p>任务结果 · '+original(t.evidence)+'</p>':'')+
+    (t.output?'<pre class="muted" style="white-space:pre-wrap;max-height:12rem;overflow:auto">'+text(JSON.stringify(t.output,null,2))+'</pre>':'')+
     (t.brief?'<p>任务范围 · '+original(t.brief)+'</p>':'')+
+    (t.input?'<p class="muted">输入 · '+text(JSON.stringify(t.input))+'</p>':'')+
     (workflow?workflowSummary(workflow):'')+
     '<div class="row-actions">'+actions.map(([op,name])=>label('transition',name,'button','data-id="'+t.id+'" data-op="'+op+'"')).join('')+
+    (waveExecute?label('execute','最小执行','button','data-id="'+t.id+'"')+label('execute-finish','执行并完成','button primary','data-id="'+t.id+'"'):'')+
     (pendingStep?label('workflow-step','登记步骤成果','button','data-id="'+t.id+'"'):'')+
     ((state.grokAssignments ?? []).some(job=>job.task===t.id)?label('navigate','查看 Grok 协作记录','button','data-id="grok-work"'):'')+
     (t.sourceTask?label('task-view','查看上游成果','button','data-id="'+t.sourceTask+'"'):'')+
@@ -867,11 +901,17 @@ document.addEventListener('click',async event=>{
         activeDetail=null;
         modal('撤销筹建授权','<p class="muted">撤销后，负责人无法继续使用该授权筹建或增岗。</p>',()=>act('revoke',{id}));
         break;
+      case 'execute':
+        await roleExecutionForm(id,false);
+        break;
+      case 'execute-finish':
+        await roleExecutionForm(id,true);
+        break;
       case 'transition':
         if(op==='complete'){
           activeDetail=null;
           modal('登记演示结果','<label class="field">可核验结果或样本编号<textarea name="evidence" required maxlength="500"></textarea></label>',
-            input=>act('transition',{id,op,...input}),false,()=>taskDetail(id));
+            input=>act('transition',{id,op,...input,output:state.tasks.find(t=>t.id===id)?.output}),false,()=>taskDetail(id));
           break;
         }
         await act('transition',{id,op});
